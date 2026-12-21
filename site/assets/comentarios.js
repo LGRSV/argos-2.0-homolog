@@ -147,7 +147,7 @@
   addEventListener('hashchange', visibilidade);
 
   // ---------- dados ----------
-  let lista = [], erroLista = '', admin = false, usuarios = [], todas = false, resolvidos = false, foco = null, carregando = false;
+  let lista = [], erroLista = '', admin = false, usuarios = [], todas = false, resolvidos = false, foco = null, focoMostrado = null, carregando = false;
   const raizes = () => {
     const r = lista.filter(c => !c.resposta_de).sort((a, b) => String(a.criado_em).localeCompare(String(b.criado_em)));
     r.forEach((c, i) => { c.n = i + 1; });
@@ -158,7 +158,15 @@
     const p = String(c.alvo || '').split('|');
     return { view: p[0] || '', tipo: p[1] || 'g', dado: p.slice(2).join('|') };
   }
-  const daqui = c => { const a = alvoDe(c); return a.view === VIEW || (a.tipo === 'm' && !!mapaAtivo()); };
+  // desta tela: o que foi comentado aqui e, num mapa, os pontos de outras telas que caem na área à vista
+  function daqui(c) {
+    const a = alvoDe(c);
+    if (a.view === VIEW) return true;
+    const M = a.tipo === 'm' ? mapaAtivo() : null;
+    if (!M) return false;
+    const [la, lo] = a.dado.split(',').map(Number);
+    try { return isFinite(la) && isFinite(lo) && M.map.getBounds().pad(0.25).contains([la, lo]); } catch (e) { return false; }
+  }
   async function carrega() {
     const a = auth();
     if (!a || carregando) { if (!a) { lista = []; desenha(); } return; }
@@ -189,6 +197,7 @@
       try { if (grupo && mapaDoGrupo) mapaDoGrupo.removeLayer(grupo); } catch (e) { /* mapa antigo já foi */ }
       grupo = M.L.layerGroup().addTo(M.map);
       mapaDoGrupo = M.map;
+      M.map.on('moveend', conta);
     }
     grupo.clearLayers();
     for (const t of raizes()) {
@@ -381,11 +390,14 @@
     if (t && t.resolvido) resolvidos = true;
     abrePainel();
   }
-  function desenha() {
+  function conta() {
     const abertas = raizes().filter(t => !t.resolvido && daqui(t)).length;
     const bi = fab.querySelector('i');
     bi.textContent = abertas;
     bi.hidden = !abertas;
+  }
+  function desenha() {
+    conta();
     pinsTela();
     pinsMapa();
     if (!pn.classList.contains('on')) return;
@@ -393,8 +405,8 @@
     let h = '<div class="cmh-cab"><b>Comentários</b><small>homologação · ' + esc(nomeView(VIEW)) + '</small><button type="button" class="cmh-x" data-a="fecha" aria-label="Fechar">×</button></div><div class="cmh-corpo">';
     if (!s) {
       h += '<form class="cmh-lg" data-f="login"><p>Entre com seu login para comentar nesta versão de homologação.</p>' +
-        '<input name="u" placeholder="Login" autocomplete="username" autocapitalize="none" required>' +
-        '<input name="s" type="password" placeholder="Senha" autocomplete="current-password" required>' +
+        '<input name="u" data-k="lu" placeholder="Login" autocomplete="username" autocapitalize="none" required>' +
+        '<input name="s" data-k="ls" type="password" placeholder="Senha" autocomplete="current-password" required>' +
         '<span class="cmh-erro"></span><button class="cmh-bt pri">Entrar</button></form>';
     } else {
       h += '<div class="cmh-eu"><span>' + esc(s.nome) + '</span><button type="button" class="cmh-bt lk" data-a="sair">Sair</button></div>' +
@@ -413,22 +425,42 @@
         if (rs.length) h += '<div class="cmh-resp">' + rs.map(msgHtml).join('') + '</div>';
         h += '<div class="cmh-ac"><button type="button" class="cmh-bt lk" data-a="resp">Responder</button>' +
           '<button type="button" class="cmh-bt lk" data-a="res">' + (t.resolvido ? 'Reabrir' : 'Resolver') + '</button></div>' +
-          '<div class="cmh-nr" hidden><textarea maxlength="2000" placeholder="Sua resposta"></textarea><span class="cmh-erro"></span>' +
+          '<div class="cmh-nr" hidden><textarea data-k="r' + t.id + '" maxlength="2000" placeholder="Sua resposta"></textarea><span class="cmh-erro"></span>' +
           '<button type="button" class="cmh-bt pri" data-a="envia">Responder</button></div></div>';
       }
       if (admin) {
-        h += '<details class="cmh-adm"><summary>Senhas dos usuários (admin)</summary><form class="cmh-lg" data-f="senha">' +
-          '<select name="u">' + usuarios.map(u => '<option value="' + esc(u.login) + '">' + esc(u.nome) + ' (' + esc(u.login) + ')' +
+        h += '<details class="cmh-adm" data-k="adm"><summary>Senhas dos usuários (admin)</summary><form class="cmh-lg" data-f="senha">' +
+          '<select name="u" data-k="au">' + usuarios.map(u => '<option value="' + esc(u.login) + '">' + esc(u.nome) + ' (' + esc(u.login) + ')' +
           (u.paginas.filter(p => p !== 'homolog').length ? ' · também em ' + esc(u.paginas.filter(p => p !== 'homolog').join(', ')) : '') + '</option>').join('') + '</select>' +
-          '<input name="s1" type="password" placeholder="Nova senha (mínimo 6)" autocomplete="new-password" required>' +
-          '<input name="s2" type="password" placeholder="Repita a nova senha" autocomplete="new-password" required>' +
+          '<input name="s1" data-k="a1" type="password" placeholder="Nova senha (mínimo 6)" autocomplete="new-password" required>' +
+          '<input name="s2" data-k="a2" type="password" placeholder="Repita a nova senha" autocomplete="new-password" required>' +
           '<p>Quem também usa outra página do ARGOS (Programação, Escopo) passa a entrar lá com a senha nova.</p>' +
           '<span class="cmh-erro"></span><button class="cmh-bt pri">Definir senha</button></form></details>';
       }
     }
+    const guarda = {}, rolagem = (pn.querySelector('.cmh-corpo') || {}).scrollTop || 0;
+    pn.querySelectorAll('[data-k]').forEach(el => {
+      if (el.tagName === 'DETAILS') guarda[el.dataset.k] = el.open;
+      else if (!(el.closest('.cmh-nr') && el.closest('.cmh-nr').hidden)) guarda[el.dataset.k] = el.value;
+    });
+    const ativo = pn.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null;
     pn.innerHTML = h + '</div>';
+    pn.querySelectorAll('[data-k]').forEach(el => {
+      const v = guarda[el.dataset.k];
+      if (v === undefined) return;
+      if (el.tagName === 'DETAILS') { el.open = v; return; }
+      if (el.closest('.cmh-nr')) el.closest('.cmh-nr').hidden = false;
+      if (v !== '') el.value = v;
+    });
+    if (ativo) {
+      const el = pn.querySelector('[data-k="' + ativo + '"]');
+      if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* lista de opções */ } }
+    }
+    const corpo = pn.querySelector('.cmh-corpo');
+    if (corpo) corpo.scrollTop = rolagem;
     const f = pn.querySelector('.cmh-th.foco');
-    if (f) f.scrollIntoView({ block: 'nearest' });
+    if (f && foco !== focoMostrado) f.scrollIntoView({ block: 'nearest' });
+    focoMostrado = foco;
   }
   pn.addEventListener('submit', async e => {
     e.preventDefault();
@@ -476,6 +508,8 @@
       bt.disabled = true;
       try {
         await rpc('argos_comenta', Object.assign({}, auth(), { p_pagina: PAG, p_alvo: t.alvo, p_alvo_rotulo: t.alvo_rotulo, p_texto: txt, p_resposta_de: t.id }));
+        ta.value = '';
+        th.querySelector('.cmh-nr').hidden = true;
         foco = t.id;
         await carrega();
       } catch (x) { th.querySelector('.cmh-nr .cmh-erro').textContent = x.message; bt.disabled = false; }
@@ -507,10 +541,14 @@
     foco = t.id;
     if (a.tipo === 'm') {
       if (voaPara(a)) { if (innerWidth < 700) fechaPainel(); return; }
-      if (VIEW === 'mapa' && window.ARGOS_SATMAP && window.ARGOS_SATMAP.abre) {
-        try { window.ARGOS_SATMAP.abre(); } catch (e) { /* abre quando der */ }
+      if (VIEW === 'mapa') {
         let n = 0;
-        const tenta = () => { if (voaPara(a)) return; if (++n < 40) setTimeout(tenta, 400); };
+        const tenta = () => {
+          if (voaPara(a)) return;
+          const S = window.ARGOS_SATMAP;
+          try { if (S && S.abre) S.abre(); } catch (e) { /* abre quando der */ }
+          if (++n < 50) setTimeout(tenta, 400);
+        };
         tenta();
         return;
       }
@@ -522,11 +560,18 @@
       else avisoRapido('Esse ponto não aparece agora nesta tela.');
       return;
     }
+    let destino = a.tipo === 'm' ? 'mapa' : a.view, P = null;
+    try { P = window.parent !== window && window.parent.ARGOS_SATMAP ? window.parent : null; } catch (e) { P = null; }
+    if (P && destino === 'mapa') {
+      try { P.ARGOS_SATMAP.fechaAl(); } catch (e) { /* já fechou */ }
+      if (P.__cmhAbre) P.__cmhAbre(t.id);
+      return;
+    }
     try { sessionStorage.setItem(IR, String(t.id)); } catch (e) { /* sem armazenamento */ }
-    let destino = a.tipo === 'm' ? 'mapa' : a.view;
     if (destino.indexOf('al:') === 0) {
       const cod = destino.slice(3);
-      if (VIEW === 'mapa' && window.ARGOS_SATMAP && window.ARGOS_SATMAP.abreAl) { window.ARGOS_SATMAP.abreAl(cod); return; }
+      const S = VIEW === 'mapa' ? window.ARGOS_SATMAP : P && P.ARGOS_SATMAP;
+      if (S && S.abreAl && S.abreAl(cod) !== false) return;
       try { sessionStorage.setItem(IR + '-al', cod); } catch (e) { /* sem armazenamento */ }
       destino = 'mapa';
     }
@@ -544,6 +589,7 @@
       const tenta = (n) => {
         const S = window.ARGOS_SATMAP;
         if (S && S.estado && S.estado() === 'on' && S.abreAl) { try { sessionStorage.removeItem(IR + '-al'); } catch (e) { /* */ } S.abreAl(cod); return; }
+        try { if (S && S.abre) S.abre(); } catch (e) { /* abre quando der */ }
         if (n < 50) setTimeout(() => tenta(n + 1), 400);
       };
       tenta(0);
@@ -559,6 +605,12 @@
     abreThread(t.id);
     setTimeout(() => ir(t), 600);
   }
+
+  // outra tela (a página do alimentador por cima do mapa) pede para mostrar um comentário daqui
+  window.__cmhAbre = id => Promise.resolve(carrega()).then(() => {
+    const t = lista.find(c => c.id === id);
+    if (t) { abreThread(id); setTimeout(() => ir(t), 300); }
+  });
 
   // ---------- começo ----------
   fab.addEventListener('click', () => { if (pn.classList.contains('on')) fechaPainel(); else { abrePainel(); if (auth()) carrega(); } });
