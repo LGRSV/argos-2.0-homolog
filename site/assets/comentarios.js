@@ -1,15 +1,17 @@
 // ARGOS · homologação: comentários no estilo artifact (pedido do João, 21/12/2026).
-// Login: argos_login(login, senha, 'homolog') no Supabase; comentários em argos_comentarios (pagina 'homolog').
+// Login: argos_homolog_entrar(login, senha) no Supabase devolve um token de 30 dias; o navegador guarda só o token
+// (nunca a senha). Comentários em argos_comentarios (pagina 'homolog').
 // "+ Novo comentário" e depois um clique: no mapa fixa o ponto (lat/lon) e vira marcador; em qualquer outra tela fixa o
 // elemento clicado e vira um balão numerado. O painel lista as conversas (respostas, resolver, ir até o ponto).
-// O admin define as senhas dos usuários no próprio painel (argos_homolog_define_senha); ninguém mais vê senha.
+// O admin define as senhas dos usuários no próprio painel (argos_homolog_admin_senha); ninguém mais vê senha.
 (function () {
   'use strict';
   if (window.__cmh) return;
   window.__cmh = 1;
   const API = 'https://uabpevnjfcwidbjscowq.supabase.co/rest/v1/rpc/';
   const CHAVE = 'sb_publishable_SHH7EV0MT5grOTdCFM-V-w_FqPrtzPh';
-  const PAG = 'homolog', SK = 'argos-homolog-sessao', IR = 'argos-homolog-ir';
+  const SK = 'argos-homolog-token', IR = 'argos-homolog-ir';
+  try { sessionStorage.removeItem('argos-homolog-sessao'); } catch (e) { /* versão de 21/12 guardava a senha aqui */ }
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // ---------- qual tela é esta ----------
@@ -30,10 +32,10 @@
 
   // ---------- sessão (vale para a central e os módulos da mesma aba) ----------
   const ses = {
-    get() { try { return JSON.parse(sessionStorage.getItem(SK)); } catch (e) { return null; } },
-    set(v) { try { if (v) sessionStorage.setItem(SK, JSON.stringify(v)); else sessionStorage.removeItem(SK); } catch (e) { /* sem armazenamento */ } }
+    get() { try { return JSON.parse(localStorage.getItem(SK)); } catch (e) { return null; } },
+    set(v) { try { if (v) localStorage.setItem(SK, JSON.stringify(v)); else localStorage.removeItem(SK); } catch (e) { /* sem armazenamento */ } }
   };
-  const auth = () => { const s = ses.get(); return s ? { p_login: s.login, p_senha: s.senha } : null; };
+  const auth = () => { const s = ses.get(); return s && s.token ? { p_token: s.token } : null; };
   async function rpc(fn, corpo) {
     const r = await fetch(API + fn, { method: 'POST', headers: { apikey: CHAVE, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
     const t = await r.text();
@@ -171,7 +173,7 @@
     const a = auth();
     if (!a || carregando) { if (!a) { lista = []; desenha(); } return; }
     carregando = true;
-    try { lista = (await rpc('argos_comentarios_lista', Object.assign({}, a, { p_pagina: PAG }))) || []; erroLista = ''; }
+    try { lista = (await rpc('argos_homolog_lista', a)) || []; erroLista = ''; }
     catch (e) { erroLista = e.message; if (/inválidos/.test(e.message)) { ses.set(null); lista = []; } }
     carregando = false;
     desenha();
@@ -369,7 +371,7 @@
       if (!txt) { ta.focus(); return; }
       ev.target.disabled = true;
       try {
-        const id = await rpc('argos_comenta', Object.assign({}, auth(), { p_pagina: PAG, p_alvo: alvo, p_alvo_rotulo: rotulo, p_texto: txt, p_resposta_de: null }));
+        const id = await rpc('argos_homolog_comenta', Object.assign({}, auth(), { p_alvo: alvo, p_alvo_rotulo: rotulo, p_texto: txt, p_resposta_de: null }));
         fechaComp();
         foco = id;
         await carrega();
@@ -432,7 +434,7 @@
         h += '<details class="cmh-adm" data-k="adm"><summary>Senhas dos usuários (admin)</summary><form class="cmh-lg" data-f="senha">' +
           '<select name="u" data-k="au">' + usuarios.map(u => '<option value="' + esc(u.login) + '">' + esc(u.nome) + ' (' + esc(u.login) + ')' +
           (u.paginas.filter(p => p !== 'homolog').length ? ' · também em ' + esc(u.paginas.filter(p => p !== 'homolog').join(', ')) : '') + '</option>').join('') + '</select>' +
-          '<input name="s1" data-k="a1" type="password" placeholder="Nova senha (mínimo 6)" autocomplete="new-password" required>' +
+          '<input name="s1" data-k="a1" type="password" placeholder="Nova senha (mínimo 8)" autocomplete="new-password" required>' +
           '<input name="s2" data-k="a2" type="password" placeholder="Repita a nova senha" autocomplete="new-password" required>' +
           '<p>Quem também usa outra página do ARGOS (Programação, Escopo) passa a entrar lá com a senha nova.</p>' +
           '<span class="cmh-erro"></span><button class="cmh-bt pri">Definir senha</button></form></details>';
@@ -469,21 +471,20 @@
     bt.disabled = true;
     try {
       if (f.dataset.f === 'login') {
-        const u = f.u.value.trim().toLowerCase(), s = f.s.value;
-        const nome = await rpc('argos_login', { p_login: u, p_senha: s, p_pagina: PAG });
-        if (!nome) throw new Error('Login ou senha inválidos.');
-        ses.set({ login: u, senha: s, nome });
+        const u = f.u.value.trim().toLowerCase();
+        const r = ((await rpc('argos_homolog_entrar', { p_login: u, p_senha: f.s.value })) || [])[0];
+        if (!r || !r.token) throw new Error('Login ou senha inválidos.');
+        ses.set({ token: r.token, login: u, nome: r.nome, admin: !!r.admin });
         await veAdmin();
         await carrega();
         desenha();
       } else if (f.dataset.f === 'senha') {
         if (f.s1.value !== f.s2.value) throw new Error('As duas senhas não são iguais.');
-        await rpc('argos_homolog_define_senha', Object.assign({}, auth(), { p_usuario: f.u.value, p_nova: f.s1.value }));
-        const quem = f.u.options[f.u.selectedIndex].text, alvoU = f.u.value;
+        await rpc('argos_homolog_admin_senha', Object.assign({}, auth(), { p_usuario: f.u.value, p_nova: f.s1.value }));
+        const quem = f.u.options[f.u.selectedIndex].text;
         f.reset();
         er.className = 'cmh-ok';
         er.textContent = 'Senha definida para ' + quem + '.';
-        if (alvoU === ses.get().login) { ses.set(null); desenha(); }
       }
     } catch (x) { er.className = 'cmh-erro'; er.textContent = x.message; }
     bt.disabled = false;
@@ -499,7 +500,11 @@
     const a = bt.dataset.a, th = bt.closest('.cmh-th'), id = th ? Number(th.dataset.id) : null;
     const t = id ? lista.find(c => c.id === id) : null;
     if (a === 'fecha') fechaPainel();
-    else if (a === 'sair') { ses.set(null); lista = []; admin = false; desenha(); }
+    else if (a === 'sair') {
+      const a0 = auth();
+      if (a0) rpc('argos_homolog_sair', a0).catch(() => { /* expira sozinho */ });
+      ses.set(null); lista = []; admin = false; usuarios = []; desenha();
+    }
     else if (a === 'novo') comecaEscolha();
     else if (a === 'resp') { const nr = th.querySelector('.cmh-nr'); nr.hidden = !nr.hidden; if (!nr.hidden) nr.querySelector('textarea').focus(); }
     else if (a === 'envia' && t) {
@@ -507,7 +512,7 @@
       if (!txt) return;
       bt.disabled = true;
       try {
-        await rpc('argos_comenta', Object.assign({}, auth(), { p_pagina: PAG, p_alvo: t.alvo, p_alvo_rotulo: t.alvo_rotulo, p_texto: txt, p_resposta_de: t.id }));
+        await rpc('argos_homolog_comenta', Object.assign({}, auth(), { p_alvo: t.alvo, p_alvo_rotulo: t.alvo_rotulo, p_texto: txt, p_resposta_de: t.id }));
         ta.value = '';
         th.querySelector('.cmh-nr').hidden = true;
         foco = t.id;
@@ -516,14 +521,16 @@
     } else if (a === 'res' && t) {
       bt.disabled = true;
       try {
-        await rpc('argos_comentario_resolve', Object.assign({}, auth(), { p_pagina: PAG, p_id: t.id, p_resolvido: !t.resolvido }));
+        await rpc('argos_homolog_resolve', Object.assign({}, auth(), { p_id: t.id, p_resolvido: !t.resolvido }));
         foco = t.id;
         await carrega();
       } catch (x) { bt.disabled = false; avisoRapido(x.message); }
     } else if (a === 'ir' && t) ir(t);
   });
   async function veAdmin() {
-    try { usuarios = (await rpc('argos_homolog_usuarios', auth())) || []; admin = true; }
+    const s = ses.get();
+    if (!s || !s.admin) { usuarios = []; admin = false; return; }
+    try { usuarios = (await rpc('argos_homolog_admin_usuarios', auth())) || []; admin = true; }
     catch (e) { usuarios = []; admin = false; }
   }
 
@@ -615,5 +622,10 @@
   // ---------- começo ----------
   fab.addEventListener('click', () => { if (pn.classList.contains('on')) fechaPainel(); else { abrePainel(); if (auth()) carrega(); } });
   poe();
+  addEventListener('storage', e => {
+    if (e.key !== SK) return;
+    if (auth()) veAdmin().then(carrega);
+    else { lista = []; admin = false; usuarios = []; desenha(); }
+  });
   if (auth()) { veAdmin().then(carrega); }
 })();
